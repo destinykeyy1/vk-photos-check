@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Доступ к фото ВК</title>
+<style>body{font:18px system-ui;max-width:36em;margin:8vh auto;padding:1em}button{font:inherit;padding:.6em 1em}</style>
+<h1>Доступ к фотографиям ВК</h1><button disabled>Запросить доступ к фото</button><p role="status">Загрузка…</p>
+<script src="https://unpkg.com/@vkontakte/vk-bridge@2.15.0/dist/browser.min.js"></script>
+<script>
+const statusLine = document.querySelector('p');
+const button = document.querySelector('button');
+const id = Number(new URLSearchParams(location.search).get('vk_app_id'));
+async function init() {
+  if (!id) { statusLine.textContent = 'Открой плагин кнопкой запуска внутри ВК.'; return; }
+  try {
+    await vkBridge.send('VKWebAppInit');
+    statusLine.textContent = 'Можно запросить разрешение.';
+    button.disabled = false;
+  } catch { statusLine.textContent = 'Не удалось запустить VK Bridge.'; }
+}
+button.onclick = async () => {
+  button.disabled = true;
+  try {
+    const reply = await vkBridge.send('VKWebAppGetAuthToken', { app_id: id, scope: 'photos' });
+    statusLine.textContent = reply.access_token && String(reply.scope).split(/[ ,]+/).includes('photos')
+      ? 'ВК выдал токен с правом photos.'
+      : 'ВК ответил, но право photos в ответе не подтверждено.';
+  } catch (error) {
+    statusLine.textContent = 'Запрос отклонён: ' + (error?.error_data?.error_reason || error?.error_type || 'ошибка VK Bridge');
+  } finally { button.disabled = false; }
+};
+init();
+</script></html>
