@@ -1,42 +1,64 @@
-<!doctype html>
-<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Доступ к фото ВК</title>
-<style>body{font:18px system-ui;max-width:36em;margin:8vh auto;padding:1em}button{font:inherit;padding:.6em 1em}</style>
-<h1>Доступ к фотографиям ВК</h1><label>ID группы ВК <input id="group" inputmode="numeric" placeholder="Например, 123456789"></label> <button disabled>Проверить загрузку на стену</button><p role="status">Загрузка…</p>
-<script src="https://unpkg.com/@vkontakte/vk-bridge@2.15.0/dist/browser.min.js"></script>
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Фото для ВК</title>
+<style>body{font:17px/1.5 system-ui;margin:8vh auto;padding:20px;max-width:480px}input,button{padding:12px;border:1px solid #bbb;border-radius:10px;font:inherit;width:100%;box-sizing:border-box;margin-bottom:12px}button{background:#076adc;color:white}button:disabled{opacity:.6}</style>
+<h2>Фото для группы {{group}}</h2>
+<p>Оставьте вкладку открытой. Здесь сохраняются только фото из очереди бота.</p>
+<input type="password" id="key" autocomplete="off" placeholder="Секрет обработчика">
+<button id="start">Разрешить доступ к фото и начать</button>
+<output id="out">Ожидание запуска</output>
+<script src="/bridge.js"></script>
 <script>
-const statusLine = document.querySelector('p');
-const button = document.querySelector('button');
-const id = Number(new URLSearchParams(location.search).get('vk_app_id'));
-async function init() {
-  if (!id) { statusLine.textContent = 'Открой плагин кнопкой запуска внутри ВК.'; return; }
-  try {
-    await vkBridge.send('VKWebAppInit');
-    statusLine.textContent = 'Можно запросить разрешение.';
-    button.disabled = false;
-  } catch { statusLine.textContent = 'Не удалось запустить VK Bridge.'; }
-}
-button.onclick = async () => {
-  const group = document.querySelector('#group').value.trim();
-  if (!/^[1-9][0-9]*$/.test(group)) {
-    statusLine.textContent = 'Введи числовой ID группы без минуса.';
-    return;
-  }
-  button.disabled = true;
-  try {
-    const reply = await vkBridge.send('VKWebAppGetAuthToken', { app_id: id, scope: 'photos' });
-    const result = await vkBridge.send('VKWebAppCallAPIMethod', {
-      method: 'photos.getWallUploadServer',
-      params: { v: '5.199', group_id: Number(group), access_token: reply.access_token }
-    });
-    statusLine.textContent = result.response?.upload_url
-      ? 'ВК выдал адрес загрузки для стены группы.'
-      : 'ВК ответил без адреса загрузки.';
-  } catch (error) {
-    const data = error?.error_data;
-    const api = data?.error_reason;
-    statusLine.textContent = 'Ошибка: ' + (api?.error_code ?? data?.error_code ?? '') + ' ' +
-      (api?.error_msg || (typeof api === 'string' && api) || error?.error_type || 'VK Bridge');
-  } finally { button.disabled = false; }
+const appId=Number(new URLSearchParams(location.search).get('vk_app_id'));
+const btn=document.querySelector('#start'),
+ out=document.querySelector('#out'), field=document.querySelector('#key');
+btn.disabled=true;
+if(appId!=={{appid}}) out.textContent='Откройте приложение внутри ВК. Проверьте VK_APP_ID.';
+else vkBridge.send('VKWebAppInit').then(()=>{btn.disabled=false}).catch(()=>{out.textContent='Ошибка запуска Bridge'});
+btn.onclick=async()=>{
+ const secret=field.value;
+ btn.disabled=true;
+ let lease, stage='Авторизация', count=0;
+ async function job(op, data={}){
+   const r=await fetch('/job',{method:'POST',headers:{Authorization:'Bearer '+secret,
+     'Content-Type':'application/json'},body:JSON.stringify({op,lease,...data})});
+   const body=await r.json().catch(()=>({}));
+   if(!r.ok) throw Error(body.error||'HTTP '+r.status);
+   return body;
+ }
+ try{
+
+   const {access_token}=await vkBridge.send('VKWebAppGetAuthToken',{app_id:appId,scope:'photos'});
+   field.value='';
+   async function api(method,extra={}){
+     stage=method;
+     const r=await vkBridge.send('VKWebAppCallAPIMethod',{method,params:{
+       access_token,v:'{{version}}',group_id:{{group}},...extra}});
+     if(r.error) throw Error('VK '+r.error.error_code);
+     return r.response;
+   }
+   for(;;){
+     stage='Очередь';
+     lease=(await job('next')).lease;
+     if(!lease){
+       out.textContent='Ожидаю фото. Сохранено за сеанс — '+count;
+       await new Promise(resolve=>setTimeout(resolve,4000)); continue;
+     }
+     out.textContent='Загружаю фото…';
+     const {upload_url}=await api('photos.getWallUploadServer');
+     stage='Загрузка JPEG';
+     const fields=await job('upload',{url:upload_url});
+     const [photo]=await api('photos.saveWallPhoto',fields);
+     stage='Запись ID';
+     await job('done',{photo:{id:photo.id,owner_id:photo.owner_id,access_key:photo.access_key}});
+     lease=null; count++;
+     await new Promise(resolve=>setTimeout(resolve,1000));
+   }
+ }catch(e){
+   const code=e.error_data?.error_reason?.error_code??e.error_data?.error_code;
+   const msg=stage+' — '+(code??(e instanceof Error && /^(HTTP |VK |ВК |Проверьте )/.test(e.message)?e.message:'сбой Bridge или сети'));
+   out.textContent=msg;
+   if(lease) await job('fail',{error:msg}).catch(()=>{});
+   btn.disabled=false;
+ }
 };
-init();
 </script></html>
