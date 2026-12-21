@@ -1,0 +1,44 @@
+diff --git a/index.html b/index.html
+index 37a1563..48bb0b8 100644
+--- a/index.html
++++ b/index.html
+@@ -1,7 +1,7 @@
+ <!doctype html>
+ <html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Доступ к фото ВК</title>
+ <style>body{font:18px system-ui;max-width:36em;margin:8vh auto;padding:1em}button{font:inherit;padding:.6em 1em}</style>
+-<h1>Доступ к фотографиям ВК</h1><button disabled>Запросить доступ к фото</button><p role="status">Загрузка…</p>
++<h1>Доступ к фотографиям ВК</h1><label>ID группы ВК <input id="group" inputmode="numeric" placeholder="Например, 123456789"></label> <button disabled>Проверить загрузку на стену</button><p role="status">Загрузка…</p>
+ <script src="https://unpkg.com/@vkontakte/vk-bridge@2.15.0/dist/browser.min.js"></script>
+ <script>
+ const statusLine = document.querySelector('p');
+@@ -16,14 +16,26 @@ async function init() {
+   } catch { statusLine.textContent = 'Не удалось запустить VK Bridge.'; }
+ }
+ button.onclick = async () => {
++  const group = document.querySelector('#group').value.trim();
++  if (!/^[1-9][0-9]*$/.test(group)) {
++    statusLine.textContent = 'Введи числовой ID группы без минуса.';
++    return;
++  }
+   button.disabled = true;
+   try {
+     const reply = await vkBridge.send('VKWebAppGetAuthToken', { app_id: id, scope: 'photos' });
+-    statusLine.textContent = reply.access_token && String(reply.scope).split(/[ ,]+/).includes('photos')
+-      ? 'ВК выдал токен с правом photos.'
+-      : 'ВК ответил, но право photos в ответе не подтверждено.';
++    const result = await vkBridge.send('VKWebAppCallAPIMethod', {
++      method: 'photos.getWallUploadServer',
++      params: { v: '5.199', group_id: Number(group), access_token: reply.access_token }
++    });
++    statusLine.textContent = result.response?.upload_url
++      ? 'ВК выдал адрес загрузки для стены группы.'
++      : 'ВК ответил без адреса загрузки.';
+   } catch (error) {
+-    statusLine.textContent = 'Запрос отклонён: ' + (error?.error_data?.error_reason || error?.error_type || 'ошибка VK Bridge');
++    const data = error?.error_data;
++    const api = data?.error_reason;
++    statusLine.textContent = 'Ошибка: ' + (api?.error_code ?? data?.error_code ?? '') + ' ' +
++      (api?.error_msg || (typeof api === 'string' && api) || error?.error_type || 'VK Bridge');
+   } finally { button.disabled = false; }
+ };
+ init();
