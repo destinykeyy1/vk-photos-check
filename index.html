@@ -5,6 +5,7 @@
 <p id="info">Страница GitHub Pages загружена. Проверяю запуск…</p>
 <label>ID группы без минуса<input id="group" value="244181585" inputmode="numeric"></label>
 <button disabled id="test">1. Проверить доступ к фото</button>
+<label hidden id="login">Секрет воркера PythonAnywhere<input type="password" id="secret" autocomplete="off"></label>
 <button disabled id="start">2. Подключить воркер</button>
 <output id="out" role="status"></output>
 <script>/*MIT License
@@ -40,16 +41,20 @@ SOFTWARE.
 const appId=Number(new URLSearchParams(location.search).get('vk_app_id'));
 const btn=document.querySelector('#start'), test=document.querySelector('#test'),
  info=document.querySelector('#info'), out=document.querySelector('#out'), field=document.querySelector('#group');
-const local='http://127.0.0.1:8090';
-let group, access_token, stage, popup, timer;
+const endpoint='https://destinykeyy.pythonanywhere.com/job';
+let group, access_token, stage;
 function errorText(e){
  const code=e.error_data?.error_reason?.error_code??e.error_data?.error_code;
  return stage+' — '+(code??(e instanceof Error && /^(HTTP |VK |ВК |Проверьте |Нет связи)/.test(e.message)?e.message:'сбой Bridge или сети'));
 }
 async function api(method,extra={}){
  stage=method;
- const r=await vkBridge.send('VKWebAppCallAPIMethod',{method,params:{
-   access_token,v:'5.199',group_id:group,...extra}});
+ let timeout;
+ const deadline=new Promise((_,reject)=>{
+   timeout=setTimeout(()=>reject(Error('ВК не ответил за 45 секунд')),45000);
+ });
+ const r=await Promise.race([deadline,vkBridge.send('VKWebAppCallAPIMethod',{method,params:{
+   access_token,v:'5.199',group_id:group,...extra}})]).finally(()=>clearTimeout(timeout));
  if(r.error) throw Error('VK '+r.error.error_code);
  return r.response;
 }
@@ -58,7 +63,7 @@ else {
  info.textContent='ВК передал ID приложения '+appId+'. Запускаю Bridge…';
  const delay=setTimeout(()=>{info.textContent='ВК не ответил на VKWebAppInit. Открой приложение внутри ВК.'},12000);
  vkBridge.send('VKWebAppInit').then(()=>{
-   clearTimeout(delay); info.textContent='VK Bridge запущен. Приложение '+appId; test.disabled=false;
+   clearTimeout(delay); info.textContent='VK Bridge запущен · PythonAnywhere. Приложение '+appId; test.disabled=false;
  }).catch(()=>{clearTimeout(delay); info.textContent='Ошибка запуска VK Bridge.'});
 }
 test.onclick=async()=>{
@@ -68,56 +73,71 @@ test.onclick=async()=>{
  try{
    ({access_token}=await vkBridge.send('VKWebAppGetAuthToken',{app_id:appId,scope:'photos'}));
    if(!(await api('photos.getWallUploadServer')).upload_url)throw Error('ВК не выдал адрес загрузки');
-   out.textContent='ВК выдал адрес загрузки. Теперь запусти worker.py и нажми вторую кнопку.';
+   document.querySelector('#login').hidden=false;
+   out.textContent='Введи VK_WORKER_SECRET для '+new URL(endpoint).hostname;
    btn.disabled=false;
  }catch(e){out.textContent=errorText(e); field.disabled=test.disabled=false}
 };
-btn.onclick=()=>{
- popup=window.open(local+'/','_blank','popup,width=520,height=600');
- if(!popup){out.textContent='Браузер или ВК заблокировал новое окно.';return}
- btn.disabled=true; out.textContent='Подтверди подключение в локальном окне.';
- timer=setTimeout(()=>{out.textContent='Нет связи с окном. Проверь worker.py и разрешение всплывающих окон.';btn.disabled=false},90000);
-};
-window.addEventListener('message',e=>{
- if(e.origin!==local || e.source!==popup || e.data!=='worker-ready')return;
- const channel=new MessageChannel();
- popup.postMessage({type:'connect',group,appId},local,[channel.port2]);
- popup=null;
- channel.port1.onmessage=event=>{
-   clearTimeout(timer);
-   if(event.data!=='connected'){out.textContent='Проверь VK_APP_ID и VK_GROUP в .env';btn.disabled=false;return}
-   run(channel.port1);
- };
-});
-async function run(port){
+btn.onclick=async()=>{
+ const input=document.querySelector('#secret');
+ const secret=input.value.trim();
+ if(!/^[!-~]{32,}$/.test(secret)){out.textContent='Проверь VK_WORKER_SECRET';return}
+ btn.disabled=true;
  let lease,count=0;
- function job(op,data={}){
-   return new Promise((resolve,reject)=>{
-     const msg=new MessageChannel();
-     const limit=setTimeout(()=>reject(Error('Нет связи с локальным окном')),85000);
-     msg.port1.onmessage=e=>{
-       clearTimeout(limit); msg.port1.close();
-       if(e.data.error)reject(Error(e.data.error));else resolve(e.data);
-     };
-     port.postMessage({op,lease,...data},[msg.port2]);
-   });
+ async function job(op,data={}){
+    let r;
+    try{
+       r=await fetch(endpoint,{method:'POST',credentials:'omit',redirect:'error',
+          referrerPolicy:'no-referrer',signal:AbortSignal.timeout(op==='upload'?78000:20000),
+          headers:{'Authorization':'Bearer '+secret,'Content-Type':'application/json'},
+          body:JSON.stringify({op,lease,appId,group,...data})});
+    }catch{throw Error('Нет связи с PythonAnywhere. Проверь /health и Web → Error log.')}
+    if(r.status===403)throw Error('Проверьте VK_WORKER_SECRET и адрес GitHub Pages');
+    const body=await r.json().catch(()=>null);
+    if(!body || !r.ok || body.error)throw Error(body?.error || 'HTTP '+r.status);
+    return body;
  }
  try{
+   stage='Подключение';
+   out.textContent='Проверяю подключение…';
+   await job('ping');
+   input.value='';
+   document.querySelector('#login').hidden=btn.hidden=true;
    for(;;){
      stage='Очередь';
-     lease=(await job('next')).lease;
+     try{
+       lease=(await job('next')).lease;
+     }catch(err){
+       if(!err.message.startsWith('Нет связи'))throw err;
+       out.textContent='Нет связи. Проверяю подключение через 10 секунд…';
+       await new Promise(resolve=>setTimeout(resolve,10000));
+       lease=(await job('next')).lease;
+     }
      if(!lease){
        out.textContent='Ожидаю фото. Сохранено за сеанс — '+count;
-       await new Promise(resolve=>setTimeout(resolve,4000)); continue;
+       await new Promise(resolve=>setTimeout(resolve,10000)); continue;
      }
-     out.textContent='Загружаю фото…';
-     const {upload_url}=await api('photos.getWallUploadServer');
-     stage='Загрузка JPEG';
-     const fields=await job('upload',{url:upload_url});
+     const show=step=>{out.textContent='Фото №'+(count+1)+' за сеанс. '+step};
+     let fields;
+     for(let attempt=1;attempt<=3;attempt++){
+       show('Запрашиваю адрес загрузки…');
+       const {upload_url}=await api('photos.getWallUploadServer');
+       if(!upload_url)throw Error('ВК не выдал адрес загрузки');
+       stage='Загрузка JPEG'; show('Передаю JPEG в ВК, попытка '+attempt+' из 3…');
+       try{
+         fields=await job('upload',{url:upload_url});
+         break;
+       }catch(err){
+         if(!/^ВК HTTP 405\b/.test(err.message)||attempt===3)throw err;
+         show('HTTP 405. Повторно запрошу адрес через '+(attempt*3)+' с.');
+         await new Promise(resolve=>setTimeout(resolve,3000*attempt));
+       }
+     }
+     show('Жду сохранения в ВК…');
      const [photo]=await api('photos.saveWallPhoto',fields);
-     stage='Запись ID';
+     stage='Запись ID'; show('Передаю ID боту…');
      await job('done',{photo:{id:photo.id,owner_id:photo.owner_id,access_key:photo.access_key}});
-     lease=null; count++;
+     lease=null; count++; out.textContent='Сохранено за сеанс — '+count;
      await new Promise(resolve=>setTimeout(resolve,1000));
    }
  }catch(e){
@@ -125,6 +145,7 @@ async function run(port){
    const msg=errorText(e);
    out.textContent=msg+' Обнови приложение после исправления.';
    if(lease) await job('fail',{error:msg}).catch(()=>{});
+   document.querySelector('#login').hidden=btn.hidden=btn.disabled=false;
  }
 }
 </script></html>
